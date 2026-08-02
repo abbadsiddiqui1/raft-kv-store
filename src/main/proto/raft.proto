@@ -1,0 +1,50 @@
+syntax = "proto3";
+
+package raftkv;
+
+option java_multiple_files = true;
+option java_package = "com.raftkv.rpc";
+option java_outer_classname = "RaftProto";
+
+// Inter-node Raft consensus RPCs. Client-facing reads/writes go over REST
+// (see api.KvController) — this service is node-to-node only.
+service RaftConsensus {
+  rpc RequestVote (RequestVoteRequest) returns (RequestVoteResponse);
+  rpc AppendEntries (AppendEntriesRequest) returns (AppendEntriesResponse);
+}
+
+message RequestVoteRequest {
+  int64 term = 1;
+  string candidateId = 2;
+  int64 lastLogIndex = 3;
+  int64 lastLogTerm = 4;
+}
+
+message RequestVoteResponse {
+  int64 term = 1;
+  bool voteGranted = 2;
+}
+
+message LogEntry {
+  int64 term = 1;
+  int64 index = 2;
+  string command = 3; // encoded KV operation, e.g. "SET key value" / "DEL key"
+}
+
+message AppendEntriesRequest {
+  int64 term = 1;
+  string leaderId = 2;
+  int64 prevLogIndex = 3;
+  int64 prevLogTerm = 4;
+  repeated LogEntry entries = 5; // empty = heartbeat
+  int64 leaderCommit = 6;
+}
+
+message AppendEntriesResponse {
+  int64 term = 1;
+  bool success = 2;
+  // Fast-backtrack hint for the leader when a follower rejects an AppendEntries
+  // call because its log doesn't match at prevLogIndex/prevLogTerm.
+  int64 conflictIndex = 3;
+  int64 conflictTerm = 4;
+}
