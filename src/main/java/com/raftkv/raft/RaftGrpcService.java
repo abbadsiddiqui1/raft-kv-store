@@ -30,7 +30,13 @@ public class RaftGrpcService extends RaftConsensusGrpc.RaftConsensusImplBase {
 
     @Override
     public void appendEntries(AppendEntriesRequest request, StreamObserver<AppendEntriesResponse> responseObserver) {
-        RaftNode.AppendResult result = node.handleAppendEntries(request.getTerm(), request.getLeaderId());
+        java.util.List<RaftLogEntry> entries = request.getEntriesList().stream()
+                .map(RaftNode::fromProto)
+                .toList();
+
+        RaftNode.AppendResult result = node.handleAppendEntries(
+                request.getTerm(), request.getLeaderId(), request.getPrevLogIndex(),
+                request.getPrevLogTerm(), entries, request.getLeaderCommit());
 
         responseObserver.onNext(AppendEntriesResponse.newBuilder()
                 .setTerm(result.term())

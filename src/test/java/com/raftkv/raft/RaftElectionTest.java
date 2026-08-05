@@ -2,12 +2,13 @@ package com.raftkv.raft;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
-import java.io.IOException;
+import java.nio.file.Path;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
-import java.util.function.BooleanSupplier;
 
+import static com.raftkv.raft.RaftClusterTestSupport.awaitTrue;
+import static com.raftkv.raft.RaftClusterTestSupport.startCluster;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -24,46 +25,17 @@ class RaftElectionTest {
     private static final long MAX_TIMEOUT_MS = 400;
     private static final long HEARTBEAT_MS = 50;
 
-    private List<RaftNode> nodes = List.of();
-
-    private List<RaftNode> startCluster(int size) throws IOException {
-        List<PeerAddress> allPeers = new java.util.ArrayList<>();
-        for (int i = 0; i < size; i++) {
-            allPeers.add(new PeerAddress("node" + i, "localhost", BASE_PORT + i));
-        }
-
-        List<RaftNode> started = new java.util.ArrayList<>();
-        for (int i = 0; i < size; i++) {
-            String selfId = "node" + i;
-            List<PeerAddress> peersForThisNode = allPeers.stream()
-                    .filter(p -> !p.id().equals(selfId))
-                    .toList();
-            RaftNode node = new RaftNode(selfId, BASE_PORT + i, peersForThisNode,
-                    MIN_TIMEOUT_MS, MAX_TIMEOUT_MS, HEARTBEAT_MS);
-            node.start();
-            started.add(node);
-        }
-        this.nodes = started;
-        return started;
-    }
+    private List<RaftClusterTestSupport.TestNode> nodes = List.of();
 
     @AfterEach
     void tearDown() {
-        nodes.forEach(RaftNode::stop);
-    }
-
-    private static void awaitTrue(BooleanSupplier condition, long timeoutMs) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + timeoutMs;
-        while (System.currentTimeMillis() < deadline) {
-            if (condition.getAsBoolean()) return;
-            Thread.sleep(20);
-        }
-        assertThat(condition.getAsBoolean()).as("condition became true within %dms", timeoutMs).isTrue();
+        nodes.forEach(n -> n.raft().stop());
     }
 
     @Test
-    void threeNodeClusterElectsExactlyOneLeader() throws Exception {
-        List<RaftNode> cluster = startCluster(3);
+    void threeNodeClusterElectsExactlyOneLeader(@TempDir Path tempDir) throws Exception {
+        nodes = startCluster(3, BASE_PORT, tempDir, MIN_TIMEOUT_MS, MAX_TIMEOUT_MS, HEARTBEAT_MS);
+        List<RaftNode> cluster = nodes.stream().map(RaftClusterTestSupport.TestNode::raft).toList();
 
         awaitTrue(() -> cluster.stream().filter(n -> n.getRole() == RaftRole.LEADER).count() == 1, 5000);
 
@@ -79,8 +51,9 @@ class RaftElectionTest {
     }
 
     @Test
-    void clusterElectsNewLeaderAfterOldLeaderCrashes() throws Exception {
-        List<RaftNode> cluster = startCluster(3);
+    void clusterElectsNewLeaderAfterOldLeaderCrashes(@TempDir Path tempDir) throws Exception {
+        nodes = startCluster(3, BASE_PORT + 10, tempDir, MIN_TIMEOUT_MS, MAX_TIMEOUT_MS, HEARTBEAT_MS);
+        List<RaftNode> cluster = nodes.stream().map(RaftClusterTestSupport.TestNode::raft).toList();
 
         awaitTrue(() -> cluster.stream().anyMatch(n -> n.getRole() == RaftRole.LEADER), 5000);
         RaftNode originalLeader = cluster.stream().filter(n -> n.getRole() == RaftRole.LEADER).findFirst().orElseThrow();
