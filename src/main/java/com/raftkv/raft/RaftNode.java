@@ -68,6 +68,17 @@ public class RaftNode {
     private final Map<String, RaftConsensusGrpc.RaftConsensusBlockingStub> peerStubs = new ConcurrentHashMap<>();
     private final Map<String, ManagedChannel> peerChannels = new ConcurrentHashMap<>();
 
+    // Fault injection for tests: peers in this set are treated as
+    // unreachable by every OUTGOING call this node makes, without even
+    // attempting the network call. Simulating a partition symmetrically
+    // (both sides block each other) needs no server-side changes — if
+    // neither side's outgoing calls to the other ever go out, no message
+    // crosses in either direction, exactly like a severed network link.
+    private final java.util.Set<String> unreachablePeers = ConcurrentHashMap.newKeySet();
+
+    public void blockPeer(String peerId) { unreachablePeers.add(peerId); }
+    public void unblockPeer(String peerId) { unreachablePeers.remove(peerId); }
+
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(
             r -> daemonThread(r, "raft-scheduler-"));
     private final ExecutorService rpcExecutor = Executors.newCachedThreadPool(
@@ -194,6 +205,8 @@ public class RaftNode {
 
     private void requestVoteFrom(PeerAddress peer, long electionTerm, long lastLogIndex, long lastLogTerm,
                                   int votesNeeded, AtomicInteger votesGranted, AtomicBoolean decided) {
+        if (unreachablePeers.contains(peer.id())) return; // simulated partition — same as a real timeout
+
         RequestVoteResponse response;
         try {
             response = peerStubs.get(peer.id())
@@ -252,6 +265,8 @@ public class RaftNode {
     }
 
     private void replicateTo(PeerAddress peer) {
+        if (unreachablePeers.contains(peer.id())) return; // simulated partition — same as a real timeout
+
         long term;
         long prevLogIndex;
         long prevLogTerm;

@@ -66,6 +66,12 @@ class RaftReplicationTest {
         RaftNode leader = findLeader(cluster);
 
         RaftNode follower = cluster.stream().filter(n -> n != leader).findFirst().orElseThrow();
+        // The follower is already correctly not-LEADER as soon as the
+        // election finishes, but it may not have received its first
+        // heartbeat yet — wait until it actually knows who the leader is,
+        // otherwise this can flakily race ahead of that first heartbeat.
+        awaitTrue(() -> follower.getCurrentLeaderId() != null, 2000);
+
         RaftNode.ProposeResult result = follower.propose(CommandCodec.encodeSet("foo", "bar"));
 
         assertThat(result.isLeader()).isFalse();

@@ -7,7 +7,7 @@ and a gRPC/Protobuf transport layer for inter-node RPCs.
 **Status: work in progress.** See `PLAN.md` for the full design and
 week-by-week milestone breakdown.
 
-## Current state (Milestone 3)
+## Current state (Milestone 5)
 
 - [x] Single-node KV store (`GET/PUT/DELETE /kv/{key}`) via Spring Boot REST
 - [x] Protobuf schema for the Raft `RequestVote`/`AppendEntries` RPCs
@@ -33,20 +33,37 @@ week-by-week milestone breakdown.
       store its own single-node durability, was removed once the Raft log
       became the single real source of truth — keeping both would've meant
       two logs disagreeing about what "durable" means.)
-- [ ] Deeper chaos testing (network partitions, not just process/container
-      kills) (Milestone 5)
+- [x] Client requests route to the leader (`409` + the real leader's id if
+      you hit a follower), crash recovery is proven via integration tests
+      and live kill/restart demos — Milestone 4's "v1 done" bar, reached as
+      a side effect of how Milestones 2–3 were built rather than needing
+      separate work.
+- [x] **Network partition chaos testing** — the scenario a plain process
+      kill doesn't cover: a leader that's still alive and still *believes*
+      it's in charge, cut off from a majority that's moved on without it
+      (the actual "split brain" danger Raft's quorum rule exists to
+      prevent). Verified two ways: `RaftPartitionTest` (in-process, using a
+      `blockPeer`/`unblockPeer` fault-injection hook), and live in Docker
+      using a **real** OS-level `docker network disconnect` on the leader's
+      container — confirmed the isolated leader correctly refuses to commit
+      anything, the majority side elects a new leader and keeps working
+      without it, and once reconnected the old leader steps down and
+      reconciles to the new leader's history. See **[CONSISTENCY.md](CONSISTENCY.md)**
+      for the full writeup, including a real operational finding from that
+      live demo about gRPC's channel reconnection backoff affecting
+      recovery *time* (not safety) after a healed partition.
 - [ ] Log compaction / snapshotting, dynamic membership changes (stretch,
       not required for the core project)
 
-### A known, deliberate simplification: reads aren't linearizable
+### Known, deliberate simplifications — see CONSISTENCY.md for the full list
 
-`GET` reads straight from whichever node you hit, without confirming that
-node's data is fully caught up. The leader is always fresh, but a follower
-that's a few milliseconds behind on replication can serve a very slightly
-stale read. Real linearizable reads need a read-index or lease mechanism;
-this project scopes that out to stay focused on the core consensus/
-replication mechanics, and documents the tradeoff here rather than silently
-leaving it as a bug.
+The short version: reads aren't linearizable (a follower a few ms behind on
+replication can serve a very slightly stale read — a documented tradeoff,
+not an oversight), there's no log compaction (the log grows forever), and
+cluster membership is fixed at startup (no adding/removing nodes live).
+None of these affect the core safety guarantees; see
+**[CONSISTENCY.md](CONSISTENCY.md)** for exactly what is and isn't
+guaranteed, and how each guarantee was actually verified.
 
 ## Running a single node locally
 
@@ -87,12 +104,32 @@ curl -X PUT localhost:8092/kv/foo -H 'Content-Type: application/json' -d '{"valu
 curl localhost:8090/kv/foo   # a different node — should already have "bar"
 ```
 
-Watch failover happen for real:
+Watch failover happen for real (a hard kill — the container is just gone):
 ```bash
 docker kill swe-node1-1   # or whichever container the status calls show as LEADER
 sleep 5
 curl localhost:8090/raft/status   # a new leader should be elected, term incremented
 ```
+
+Watch a **network partition** instead (the container stays alive and still
+thinks it's leader — the more dangerous, more realistic failure mode):
+```bash
+docker network disconnect swe_default swe-node1-1   # whichever container is LEADER
+docker exec swe-node1-1 curl -s localhost:8080/raft/status   # still says LEADER — it can't know otherwise
+docker exec swe-node1-1 curl -X PUT localhost:8080/kv/x -d '{"value":"y"}' -H 'Content-Type: application/json'
+# ^ correctly fails: {"error":"failed to replicate to a majority within timeout"}
+curl localhost:8090/raft/status   # a surviving node — should show a NEW leader elected
+
+# heal it — the --alias flag matters, see CONSISTENCY.md/troubleshooting note below
+docker network connect --alias node1 swe_default swe-node1-1
+```
+
+> **Note:** reconnecting with plain `docker network connect` (no `--alias`)
+> drops the Compose-assigned hostname alias, so the rest of the cluster
+> can't resolve that container's name anymore — always pass
+> `--alias <service-name>` when reconnecting. This was discovered live
+> while building this project; see `CONSISTENCY.md` for the full story,
+> including what it revealed about gRPC's reconnection backoff.
 
 ```bash
 docker compose down       # tear the cluster down
@@ -116,3 +153,9 @@ mvn test
   rejected with the real leader's id, and a crashed-then-restarted follower
   first recovers exactly its previously-committed state from disk, then
   catches up on what it missed via replication once it reconnects.
+- `RaftPartitionTest` — Milestone 5's chaos test: isolates the leader from
+  the rest of the cluster (both directions, symmetrically, via a
+  `blockPeer`/`unblockPeer` fault-injection hook), proving it can't commit
+  anything while cut off, that the majority side elects a new leader and
+  keeps making progress without it, and that everything reconciles onto one
+  consistent history once the partition heals.
