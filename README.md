@@ -4,10 +4,22 @@ A distributed key-value store in Java 21, with a from-scratch implementation of
 the Raft consensus protocol (leader election, log replication, crash recovery)
 and a gRPC/Protobuf transport layer for inter-node RPCs.
 
-**Status: work in progress.** See `PLAN.md` for the full design and
-week-by-week milestone breakdown.
+![Failover demo](docs/failover-demo.gif)
 
-## Current state (Milestone 5)
+*A real 3-node cluster: write through the leader, read it back from a node
+never written to directly (proving real replication), force-kill the
+leader, watch the survivors elect a new one and confirm the data survived.
+Recorded with `scripts/failover_demo.sh` — see
+[docs/failover-demo.cast](docs/failover-demo.cast) for the higher-fidelity
+[asciinema](https://asciinema.org) recording.*
+
+**Status: work in progress.** See `PLAN.md` for the full design and
+week-by-week milestone breakdown. See **[ARCHITECTURE.md](ARCHITECTURE.md)**
+for diagrams of the cluster topology, internal components, and the write
+path, and **[LOAD_TEST.md](LOAD_TEST.md)** for measured throughput/latency
+numbers with analysis of where the overhead actually comes from.
+
+## Current state (Milestone 6)
 
 - [x] Single-node KV store (`GET/PUT/DELETE /kv/{key}`) via Spring Boot REST
 - [x] Protobuf schema for the Raft `RequestVote`/`AppendEntries` RPCs
@@ -52,6 +64,18 @@ week-by-week milestone breakdown.
       for the full writeup, including a real operational finding from that
       live demo about gRPC's channel reconnection backoff affecting
       recovery *time* (not safety) after a healed partition.
+- [x] **Load testing, architecture diagrams, and a recorded failover
+      demo.** Measured real throughput/latency (`scripts/load_test.py`,
+      pure stdlib, no dependencies) against a live 3-node cluster: reads
+      hit ~5,600 ops/sec at ~3ms p50 (local map lookup, no consensus);
+      writes hit ~75-80 ops/sec at 25-255ms depending on concurrency —
+      full analysis, including *why* write throughput plateaus regardless
+      of added concurrency (a single-lock serialization point, named
+      precisely), in **[LOAD_TEST.md](LOAD_TEST.md)**. Diagrams (topology,
+      internal components, write-path sequence) in
+      **[ARCHITECTURE.md](ARCHITECTURE.md)**, rendered with Mermaid so
+      they display natively on GitHub. The GIF above is a real recorded
+      run of `scripts/failover_demo.sh`, not a mockup.
 - [ ] Log compaction / snapshotting, dynamic membership changes (stretch,
       not required for the core project)
 
@@ -159,3 +183,22 @@ mvn test
   anything while cut off, that the majority side elects a new leader and
   keeps making progress without it, and that everything reconciles onto one
   consistent history once the partition heals.
+
+## Scripts
+
+- `scripts/load_test.py` — throughput/latency benchmark against a live
+  cluster. No dependencies beyond `python3` itself. See
+  [LOAD_TEST.md](LOAD_TEST.md) for a full run's results and analysis.
+  ```bash
+  python3 scripts/load_test.py --leader localhost:<port> --follower localhost:<port>
+  ```
+- `scripts/failover_demo.sh` — the exact scripted sequence recorded into
+  the GIF at the top of this README: start a 3-node cluster, write through
+  the leader, read from a follower, force-kill the leader, confirm
+  failover and that no data was lost.
+  ```bash
+  bash scripts/failover_demo.sh
+  # to re-record it yourself:
+  asciinema rec --command "bash scripts/failover_demo.sh" docs/failover-demo.cast --overwrite
+  agg docs/failover-demo.cast docs/failover-demo.gif
+  ```
